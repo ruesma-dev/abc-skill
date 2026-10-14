@@ -1,0 +1,14 @@
+{
+  "name": "ruesma-control-costes",
+  "owner": {
+    "name": "Construcciones Ruesma S.A. — CTIO"
+  },
+  "plugins": [
+    {
+      "name": "control-costes-ruesma",
+      "source": "./plugin",
+      "description": "Herramientas de Control de Costes de Construcciones Ruesma sobre el datamart de Sigrid. Incluye la skill «abc», que genera el Excel del Formato ABC de una obra.",
+      "version": "1.0.0"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "name": "control-costes-ruesma",
+  "version": "1.0.0",
+  "description": "Herramientas de Control de Costes de Construcciones Ruesma sobre el datamart de Sigrid. Incluye la skill «abc», que genera el Excel del Formato ABC (revisión del presupuesto de coste por el jefe de obra) de una obra.",
+  "author": {
+    "name": "Construcciones Ruesma S.A. — CTIO"
+  },
+  "keywords": [
+    "control de costes",
+    "abc",
+    "sigrid",
+    "presupuesto",
+    "construccion"
+  ]
+}
