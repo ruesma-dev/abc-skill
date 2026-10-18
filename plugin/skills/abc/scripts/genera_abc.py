@@ -10,13 +10,13 @@ lista de objetos.
 
 config.json:
   {
-    "codigo_obra": "0704",
-    "nombre_obra": "84 VIVIENDAS EDIF. SIROCO EN TOMARES (SEVILLA)",
+    "codigo_obra": "9999",
+    "nombre_obra": "OBRA DE EJEMPLO (DATOS INVENTADOS)",
     "version_master": 1,
-    "fecha_datos": "14/10/2026",
-    "capitulos_instalaciones": {"16": "INSTALACIÓN DE SANEAMIENTO", ...},
-    "venta": 9620299.18,
-    "proporcionales": 1077473.51,
+    "fecha_datos": "01/01/2026",
+    "capitulos_instalaciones": {"08": "INSTALACIÓN DE FONTANERÍA", ...},
+    "venta": 1000000.00,
+    "proporcionales": 100000.00,
     "umbral": 0.9                       (opcional)
   }
 """
@@ -241,29 +241,36 @@ def banda(ws, ncols, titulo_hoja):
     return last
 
 
-def cabecera_revision(ws, titulo_hoja, bloque1, obs_cols):
-    ncols = 13 + len(obs_cols)
+# Columnas «% partida» y «% acumulado» (solo REVISIÓN CD, desde la 1.1.0): van tras
+# el importe de origen y desplazan dos posiciones todo lo que queda a su derecha.
+PCT = ["% partida", "% acumulado"]
+
+
+def cabecera_revision(ws, titulo_hoja, bloque1, obs_cols, porcentajes=False):
+    x = len(PCT) if porcentajes else 0  # desplazamiento de J.O., desviación y estado
+    ncols = 13 + x + len(obs_cols)
     banda(ws, ncols, titulo_hoja)
-    h1 = ["Código", "Capítulo / partida", "U.M.", bloque1, None, None,
-          "REVISIÓN COSTE J.O.", None, None, "DESVIACIÓN", None, None, "Estado"] + obs_cols
-    h2 = [None, None, None, "Medición", "Precio", "Importe", "Medición", "Precio", "Importe",
-          "Medición", "Precio", "Importe"]
+    h1 = (["Código", "Capítulo / partida", "U.M.", bloque1, None, None] + [None] * x +
+          ["REVISIÓN COSTE J.O.", None, None, "DESVIACIÓN", None, None, "Estado"] + obs_cols)
+    h2 = ([None, None, None, "Medición", "Precio", "Importe"] + PCT[:x] +
+          ["Medición", "Precio", "Importe", "Medición", "Precio", "Importe"])
     for i in range(1, ncols + 1):
         c1 = ws.cell(HEAD_ROW1, i, h1[i - 1])
         c1.font, c1.alignment, c1.border = f_head, CENTER, b_head
-        c1.fill = fill_head_jo if 7 <= i <= 9 or i >= 13 else fill_head
+        c1.fill = fill_head_jo if 7 + x <= i <= 9 + x or i >= 13 + x else fill_head
         c2 = ws.cell(HEAD_ROW2, i, h2[i - 1] if i <= len(h2) else None)
         c2.font, c2.alignment, c2.border, c2.fill = f_head2, CENTER, b_head, fill_head2
     for rng in ("A{0}:A{1}", "B{0}:B{1}", "C{0}:C{1}"):
         ws.merge_cells(rng.format(HEAD_ROW1, HEAD_ROW2))
-    ws.merge_cells(f"D{HEAD_ROW1}:F{HEAD_ROW1}")
-    ws.merge_cells(f"G{HEAD_ROW1}:I{HEAD_ROW1}")
-    ws.merge_cells(f"J{HEAD_ROW1}:L{HEAD_ROW1}")
-    for col in range(13, ncols + 1):
+    # estudio (con los % si los hay), revisión J.O. y desviación
+    for ini, fin in ((4, 6 + x), (7 + x, 9 + x), (10 + x, 12 + x)):
+        ws.merge_cells(start_row=HEAD_ROW1, start_column=ini, end_row=HEAD_ROW1, end_column=fin)
+    for col in range(13 + x, ncols + 1):
         ws.merge_cells(start_row=HEAD_ROW1, start_column=col, end_row=HEAD_ROW2, end_column=col)
     ws.row_dimensions[HEAD_ROW1].height = 20
     ws.row_dimensions[HEAD_ROW2].height = 16
-    widths = [11, 52, 6, 12, 13, 14, 12, 13, 14, 12, 14, 14, 12] + [28] * len(obs_cols)
+    widths = ([11, 52, 6, 12, 13, 14] + [11, 12][:x] + [12, 13, 14, 12, 14, 14, 12] +
+              [28] * len(obs_cols))
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = ws.cell(DS, 4)
@@ -271,7 +278,9 @@ def cabecera_revision(ws, titulo_hoja, bloque1, obs_cols):
     return ncols
 
 
-def fila(ws, r, cod, desc, um, med, pre, imp, ncols, capitulo=False, med_rev=None, pre_rev=None):
+def fila(ws, r, cod, desc, um, med, pre, imp, ncols, capitulo=False, med_rev=None, pre_rev=None,
+         porcentajes=False):
+    x = len(PCT) if porcentajes else 0
     ws.cell(r, 1, cod)
     ws.cell(r, 2, desc)
     ws.cell(r, 3, um)
@@ -279,7 +288,7 @@ def fila(ws, r, cod, desc, um, med, pre, imp, ncols, capitulo=False, med_rev=Non
         c = ws.cell(r, col)
         c.border = b_cell
         c.font = f_cap if capitulo else f_norm
-        c.alignment = LEFT_WRAP if col == 2 else (CENTER if col in (1, 3, 13) else Alignment(vertical="center"))
+        c.alignment = LEFT_WRAP if col == 2 else (CENTER if col in (1, 3, 13 + x) else Alignment(vertical="center"))
         if capitulo:
             c.fill = fill_cap
     if capitulo:
@@ -287,25 +296,32 @@ def fila(ws, r, cod, desc, um, med, pre, imp, ncols, capitulo=False, med_rev=Non
     for col, v in ((4, med), (5, pre), (6, imp)):
         c = ws.cell(r, col, v)
         c.font, c.number_format = f_input, NUM
-    g, h = ws.cell(r, 7, med_rev), ws.cell(r, 8, pre_rev)
+    if porcentajes:  # % sobre el coste directo con instalaciones; la primera fila abre el acumulado
+        ws.cell(r, 7, f"=F{r}/RESUMEN!$B$21").number_format = "0.00%"
+        ws.cell(r, 8, f"=G{r}" if r == DS else f"=H{r - 1}+G{r}").number_format = "0.00%"
+    med_jo, pre_jo, imp_jo = (get_column_letter(col + x) for col in (7, 8, 9))  # columnas J.O.
+    g, h = ws.cell(r, 7 + x, med_rev), ws.cell(r, 8 + x, pre_rev)
     for c in (g, h):
         c.number_format = NUM
         if c.value is None:
             c.fill = fill_jo
-    ws.cell(r, 9, f"=G{r}*H{r}").number_format = NUM
-    ws.cell(r, 10, f"=G{r}-D{r}").number_format = NUM_DESV
-    ws.cell(r, 11, f"=H{r}-E{r}").number_format = NUM_DESV
-    ws.cell(r, 12, f"=I{r}-F{r}").number_format = NUM_DESV
-    for col in range(13, ncols + 1):
+    ws.cell(r, 9 + x, f"={med_jo}{r}*{pre_jo}{r}").number_format = NUM
+    ws.cell(r, 10 + x, f"={med_jo}{r}-D{r}").number_format = NUM_DESV
+    ws.cell(r, 11 + x, f"={pre_jo}{r}-E{r}").number_format = NUM_DESV
+    ws.cell(r, 12 + x, f"={imp_jo}{r}-F{r}").number_format = NUM_DESV
+    for col in range(13 + x, ncols + 1):
         ws.cell(r, col).fill = fill_jo
 
 
-def totales(ws, r, first, last, ncols):
+def totales(ws, r, first, last, ncols, porcentajes=False):
+    x = len(PCT) if porcentajes else 0
     for col in range(1, ncols + 1):
         c = ws.cell(r, col)
         c.fill, c.border, c.font = fill_tot, b_tot, f_bold
     ws.cell(r, 2, "TOTAL")
-    for col, fmt in ((6, NUM), (9, NUM), (12, NUM_DESV)):
+    # Con porcentajes, la suma de «% partida» es la cobertura; el acumulado no se suma.
+    sumas = [(6, NUM)] + ([(7, "0.00%")] if x else []) + [(9 + x, NUM), (12 + x, NUM_DESV)]
+    for col, fmt in sumas:
         L = get_column_letter(col)
         c = ws.cell(r, col, f"=SUM({L}{first}:{L}{last})")
         c.number_format = fmt
@@ -340,11 +356,11 @@ leyenda(wsi, r + 2, ["Cada capítulo de instalaciones se revisa como partida alz
 # ---------------- REVISIÓN CD ----------------
 wsc = wb.create_sheet("REVISIÓN CD", 0)
 ncd = cabecera_revision(wsc, "Revisión de coste directo · Formato ABC", "ESTUDIO OFICINA TÉCNICA",
-                        ["Observaciones medición", "Observaciones precio"])
+                        ["Observaciones medición", "Observaciones precio"], porcentajes=True)
 fila(wsc, DS, "00.00", "PARTIDA ALZADA INSTALACIONES", "PA", 1, pa, pa, ncd,
-     med_rev=1, pre_rev=f"='REVISIÓN INSTALACIONES'!I{INST_TOT}")
-wsc.cell(DS, 8).font = f_link
-wsc.cell(DS, 8).fill = NOFILL
+     med_rev=1, pre_rev=f"='REVISIÓN INSTALACIONES'!I{INST_TOT}", porcentajes=True)
+wsc.cell(DS, 10).font = f_link  # precio revisado de la 00.00 (columna J)
+wsc.cell(DS, 10).fill = NOFILL
 for col in (1, 2, 3):
     wsc.cell(DS, col).font = f_cap
 wsc.cell(DS, 1).comment = Comment(
@@ -352,10 +368,10 @@ wsc.cell(DS, 1).comment = Comment(
 r = DS + 1
 for p in sel:
     fila(wsc, r, p["codigo_partida"], p["descripcion_corta"], p["unidad_medida"],
-         p["cantidad"], p["precio"], p["importe"], ncd)
+         p["cantidad"], p["precio"], p["importe"], ncd, porcentajes=True)
     r += 1
 CD_TOT = r
-totales(wsc, r, DS, r - 1, ncd)
+totales(wsc, r, DS, r - 1, ncd, porcentajes=True)
 r += 1
 wsc.cell(r, 2, "% del coste directo con instalaciones cubierto por esta revisión").font = f_nota
 COB = wsc.cell(r, 6)
@@ -391,7 +407,7 @@ def cab_tabla(fila_n, textos):
 cab_tabla(6, ["PRESUPUESTO DE COSTE", "INICIAL OBRA", "REVISIÓN J.O.", "DESVIACIÓN", "Origen del dato"])
 cd_sin_inst = round(total_cd_inst - pa, 2)
 filas_coste = [
-    ("Coste directo", cd_sin_inst, f"='REVISIÓN CD'!I{CD_TOT}-'REVISIÓN CD'!I{DS}", True,
+    ("Coste directo", cd_sin_inst, f"='REVISIÓN CD'!K{CD_TOT}-'REVISIÓN CD'!K{DS}", True,
      "Todo el coste directo sin instalaciones (no solo las partidas ABC)"),
     ("Instalaciones", f"='REVISIÓN INSTALACIONES'!F{INST_TOT}", f"='REVISIÓN INSTALACIONES'!I{INST_TOT}", False,
      "Pestaña REVISIÓN INSTALACIONES"),

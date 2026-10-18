@@ -1,8 +1,8 @@
 # Consultas del ABC sobre el datamart de Sigrid
 
 Todas van por la herramienta `consultar` del conector **bbdd-ruesma-azure**.
-Sustituye `{OBRA_ID}` y `{V}` (versión del master) por sus valores. Son de solo
-lectura y están probadas contra la obra 0704 (14/10/2026).
+Sustituye `{CODIGO}`, `{OBRA_ID}` y `{V}` (versión del master) por sus valores. Son de solo
+lectura y están probadas contra una obra real (14/10/2026).
 
 Reglas del datamart que estas consultas ya respetan, y que no hay que romper al
 adaptarlas:
@@ -20,6 +20,18 @@ adaptarlas:
 ```sql
 SELECT obra_id, codigo_obra, nombre_obra FROM stg.obras WHERE codigo_obra = '{CODIGO}';
 ```
+
+`{CODIGO}` va ya normalizado (ver `SKILL.md`): sin espacios alrededor y, si es solo
+dígitos con menos de 4, completado con ceros a la izquierda hasta 4; los códigos
+con letra, tal cual. Se compara por igualdad exacta: ni `LIKE`, ni quitando ceros,
+ni pasándolo a número. Motivo: casi todas las obras tienen código de 4 cifras,
+pero quedan unas pocas fichas antiguas de 3 cifras, y algunas conviven en Sigrid
+con la de 4 cifras con el cero delante: son dos fichas distintas, y la buena es la
+de 4 cifras. Si Q0 no devuelve nada con el código normalizado, pregunta al usuario
+antes de probar con el código sin el cero.
+
+En `config.json` va el `codigo_obra` exacto que devolvió Q0 (el de la ficha
+elegida, con o sin cero): `genera_abc.py` no lo transforma y rotula el libro con él.
 
 Si el usuario da el nombre y no el código: `buscar_valor('stg.obras', 'nombre_obra', '<texto>')`.
 

@@ -2,7 +2,7 @@
 name: abc
 description: Genera el Excel del «Formato ABC» de una obra de Construcciones Ruesma (revisión del presupuesto de coste por el jefe de obra) a partir de Sigrid. Úsala cuando pidan «el ABC de la obra X», «formato ABC», «sácame el ABC», «/abc» o el Excel de revisión de coste para el jefe de obra.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # ABC: revisión del presupuesto de coste por el jefe de obra
@@ -14,8 +14,8 @@ instalaciones; él rellena medición y precio revisados y el libro calcula la
 desviación y el resultado. Lo aprobado se guarda en Sigrid como master
 «Planificacion Valorada ABC».
 
-Esta skill reproduce el formato de Elena Díaz (Control de Costes). Validada contra
-su ABC de la 0704: las 65 filas de coste directo, las 9 de instalaciones y el
+Esta skill reproduce el formato de Control de Costes. Validada contra su ABC de
+la 0704: las 65 filas de coste directo, las 9 de instalaciones y el
 resumen coinciden al céntimo.
 
 ## Qué hace falta
@@ -25,6 +25,9 @@ resumen coinciden al céntimo.
   conversación. No inventes cifras ni las pidas a mano.
 - Ejecución de código (Python con `openpyxl`).
 - El código de la obra (p. ej. `0704`). Si solo da el nombre, búscalo (Q0).
+  Antes de buscarlo, **normalízalo**: quítale los espacios de alrededor y, si es
+  solo dígitos y tiene menos de 4, complétalo con ceros a la izquierda hasta 4
+  (`704` → `0704`). Los códigos con letra (`NNNNB`, `NNNN-B`) se usan tal cual.
 
 Las consultas SQL están en `references/consultas.md`, en la carpeta de esta skill.
 Léelo antes de la primera consulta. Llama una vez a `contexto_bbdd()` al empezar,
@@ -61,7 +64,10 @@ como pide el conector.
 
 ## Flujo
 
-1. **Obra.** Q0. Anota `obra_id`, código y nombre exactos.
+1. **Obra.** Q0 con el código normalizado, por igualdad exacta (nunca ignorando
+   ceros). Si no existe, **pregunta al usuario** antes de usar la ficha sin el cero:
+   hay fichas antiguas de 3 cifras, algunas conviven con la de 4 cifras y son
+   obras distintas. Anota `obra_id`, código y nombre exactos.
 2. **Versiones.** Q1. Monta una tabla corta para el usuario: versión, texto, tipo,
    fecha, total CD, CI, CP y venta. Elige la versión con la regla 6 y dilo. Si el
    usuario está presente y la elección no es evidente (no hay «Planif Inicial» ni
@@ -82,6 +88,9 @@ como pide el conector.
     "capitulos_instalaciones": {"16": "INSTALACIÓN DE SANEAMIENTO", "17": "INSTALACIÓN DE FONTANERÍA"},
     "venta": 9620299.18, "proporcionales": 1077473.51}
    ```
+   `codigo_obra` es el código exacto que devolvió Q0, el de la ficha elegida
+   (también si es la antigua sin cero). El script no lo transforma: rotula el libro
+   con él, así que el Excel lleva la ficha de la que salen los datos.
    `fecha_datos` = fecha del build del datamart. Para instalaciones en un solo
    capítulo añade `"instalaciones_por_subcapitulo": ["10"]` y
    `"descripciones_subcapitulos": {"10.01": "...", "10.02": "..."}`.
@@ -99,7 +108,8 @@ como pide el conector.
    - `capitulos_instalaciones_sin_partidas` vacío;
    - `cobertura` ≥ 0,90.
    Si algo no cuadra, no entregues: explica qué falla.
-8. **Entregar.** Manda el Excel y responde en pocas líneas: obra y versión usadas,
+8. **Entregar.** Manda el Excel y responde en pocas líneas: obra y versión usadas
+   (di el código exacto usado, el mismo con el que sale rotulado el libro),
    número de partidas del ABC y cobertura, capítulos tratados como instalaciones,
    coste directo, indirecto, proporcionales, venta y resultado inicial, y cualquier
    decisión que hayas tenido que tomar.
@@ -110,14 +120,17 @@ Cinco pestañas con la identidad de Ruesma (rojo corporativo #AD1833):
 REVISIÓN CD, REVISIÓN CI, REVISIÓN INSTALACIONES, RESUMEN y PLANING VALORADO (esta
 última pendiente de definir con Control de Costes). Columnas de revisión: estudio
 de oficina técnica (medición, precio, importe), revisión del J.O. (en crema, a
-rellenar), desviación = revisado − origen, estado y observaciones.
+rellenar), desviación = revisado − origen, estado y observaciones. En REVISIÓN CD
+el estudio lleva además «% partida» (importe de la partida sobre el coste directo
+con instalaciones) y «% acumulado», que en la última partida es la cobertura.
 
 ## Puntos abiertos (pendientes de confirmar con Control de Costes)
 
-- Nombres del coste indirecto: el script usa los de Sigrid; la plantilla de Elena
-  usa los suyos en 9 líneas (p. ej. «AUTOGRUA» frente a «CAMION GRUA»).
-- Proporcionales: Elena los calcula como 11,2 % × venta sin redondear; aquí salen
-  del master (diferencia de céntimos).
+- Nombres del coste indirecto: el script usa los de Sigrid; la plantilla de
+  Control de Costes usa los suyos en 9 líneas (p. ej. «AUTOGRUA» frente a
+  «CAMION GRUA»).
+- Proporcionales: Control de Costes los calcula como 11,2 % × venta sin
+  redondear; aquí salen del master (diferencia de céntimos).
 - Contenido de la pestaña PLANING VALORADO.
 
 ## Cierre del mensaje
