@@ -7,8 +7,8 @@
     {
       "name": "control-costes-ruesma",
       "source": "./plugin",
-      "description": "Herramientas de Control de Costes de Construcciones Ruesma sobre el datamart de Sigrid. Incluye la skill «abc», que genera el Excel del Formato ABC (revisión del presupuesto de coste por el jefe de obra) de una obra.",
-      "version": "1.1.0"
+      "description": "Herramientas de Control de Costes de Construcciones Ruesma sobre el datamart de Sigrid. «abc»: Excel del Formato ABC (revisión del presupuesto de coste por el jefe de obra). «postventa2-incurridos-mensual»: cierre mensual de los incurridos de Postventa (POSTV2), con un agente revisor.",
+      "version": "1.2.0"
     }
   ]
 }
