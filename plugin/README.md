@@ -6,7 +6,7 @@ Plugin de Control de Costes de Construcciones Ruesma. Trae dos skills y un agent
   (datamart). Se lanza pidiendo «hazme el ABC de la obra» con su código o con
   `/abc`.
 - **postventa2-incurridos-mensual**: cierre mensual de los incurridos de Postventa
-  (POSTV2): incurrido a origen, parcial del mes y archivo de Ana Belén. Se lanza
+  (POSTV2): incurrido a origen y archivo de Ana Belén, que es también el parcial del mes. Se lanza
   pidiendo «hazme el incurrido de Postventa a» la fecha de corte.
 - **revisor-incurridos** (agente): revisa esos archivos contra Sigrid, sin haber
   visto cómo se hicieron, antes de entregarlos. Lo lanza la propia skill.
@@ -14,6 +14,8 @@ Plugin de Control de Costes de Construcciones Ruesma. Trae dos skills y un agent
 ## Requisitos
 
 - Conector **bbdd-ruesma-azure** activo para quien lo use (datamart de Sigrid).
+- Para los costes al momento en la skill de Postventa: conector **Sigrid-API-Tiempo-Real** con un perfil que tenga
+  `consultar_sigrid`. Sin él funciona, con los datos de la carga de la madrugada.
 - La skill de Postventa necesita un perfil del conector que lea los partes
   (`personal`).
 - En la organización: «Ejecución de código y creación de archivos» y «Skills»
@@ -34,7 +36,9 @@ control-costes-ruesma/
     ├── SKILL.md                    procedimiento de Elena Díaz y reglas
     ├── references/                 consultas, lista de revisión y adjunto en Outlook
     └── scripts/                    paso1_origen, paso2_parcial, paso3_archivo_postventa,
-                                    revisa (independiente) y comun
+                                    tiempo_real (puesta al día con Sigrid),
+                                    aldia (totales y dinámicas calculados), resumenes (pestañas
+                                    de totales y obras ocultas), revisa (independiente) y comun
 ```
 
 ## Publicar y actualizar
@@ -51,6 +55,24 @@ su entrada al «Historial»; la versión nunca baja. El alta de los usuarios est
 
 ## Historial
 
+- 1.4.0 (22/12/2026): `postventa2-incurridos-mensual` da los costes **como están en Sigrid en el momento**, con el conector
+  Sigrid-API-Tiempo-Real. El datamart sigue dando las líneas del ejercicio y `tiempo_real.py` las pone al día: compara con
+  Sigrid partida a partida (líneas, importe, fechas y unidad), trae solo lo que ha cambiado desde la carga de la madrugada
+  y comprueba el resultado contra Sigrid. Lo cambiado se lista en `cambios_desde_la_carga`. `paso1_origen.py` y `revisa.py`
+  no aceptan como «tiempo real» unas líneas que no sean las de esa lectura. Sin el conector, la skill sigue con el datamart
+  y lo avisa; `--borradas` queda para ese caso. Validada el 21-22/12/2026: las consultas de tiempo real dan lo mismo que el
+  datamart en las 83 partidas salvo lo cambiado ese día, y repitiendo noviembre salen las cifras entregadas por Control de
+  Costes (680 líneas, 109.246,87 €) más una línea de factura grabada después (110 €). Revisada por un agente independiente,
+  con sus correcciones aplicadas. Límites conocidos: no detecta cambios de texto, cantidad o precio que conserven el importe.
+  Sin abrir en Excel.
+- 1.3.0 (21/12/2026): condiciones de Elena Díaz en el cierre de noviembre de 2026, en `postventa2-incurridos-mensual`.
+  El parcial y el archivo de Ana Belén son un único archivo, con las pestañas de totales y tablas dinámicas al final;
+  las obras sin incurrido en el mes quedan ocultas y sin datos. Corregido: los totales iban sin resultado y las tablas
+  dinámicas con los datos del mes anterior hasta habilitar la edición, y la segunda caché apuntaba a los registros de la
+  primera (`aldia.py`); importes sueltos en CI bajo las líneas de cuatro obras; cabecera A5 de las pestañas nuevas; y el
+  proceso paraba si volvía una obra que había perdido su tabla dinámica. Nuevo: `--borradas`, para lo que se borra en Sigrid
+  después de la carga. `revisa.py` comprueba todo lo anterior. Validada con noviembre de 2026 (680 líneas, 109.246,87 €,
+  30 obras) y con un mes siguiente simulado a partir de ese archivo. Sin abrir en Excel. Pendiente: modo de la columna del mes.
 - 1.2.0 (17/12/2026): skill `postventa2-incurridos-mensual` y agente
   `revisor-incurridos`, a partir de la skill de Elena Díaz (versión del 17/12/2026).
   Validada con octubre de 2026: el parcial sale idéntico al suyo (559 líneas,

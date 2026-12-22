@@ -9,6 +9,7 @@ import re
 
 import openpyxl
 
+from aldia import guarda_al_dia
 from comun import *  # noqa: F401,F403
 from paso1_origen import escribe_pestana, limpia, secciones
 
@@ -95,11 +96,10 @@ def main():
         if ws.title.strip() == "TABLA RESUMEN OBRAS":
             ws["I48"].value = (f"=+GETPIVOTDATA(\"Importe\",$A$3)-'{CUADRO}'!"
                                f"{openpyxl.utils.get_column_letter(col)}{tot}")
-    refresca(wb)
     wb.active = 0
     for h in wb.worksheets:
         h.sheet_view.tabSelected = h is wb.worksheets[0]
-    wb.save(a.salida)
+    num.avisos += guarda_al_dia(wb, a.salida)
     sal = dict(archivo=a.salida, mes=f"{corte:%Y-%m}", columna_mes=modo, lineas=len(filas), obras=len(por_obra),
                importe=r2(sum(por_obra.values())), cuadra_con_el_cuadro=not difs, diferencias=difs, avisos=num.avisos, por_obra=por_obra)
     escribe_json(a.informe, sal)

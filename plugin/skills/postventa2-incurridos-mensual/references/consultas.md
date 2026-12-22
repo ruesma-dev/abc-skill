@@ -1,5 +1,13 @@
 # Consultas a Sigrid
 
+Hay dos fuentes. El **datamart** (conector bbdd-ruesma-azure) da todas las líneas del ejercicio, rápido y en pocas
+consultas, pero se carga de madrugada. **Sigrid en tiempo real** (conector Sigrid-API-Tiempo-Real) dice cómo están ahora.
+Las consultas de tiempo real (Q1-TR, Q2-TR y Q3-TR) no están en este documento: las escribe `scripts/tiempo_real.py`, con
+sus parámetros, para que no haya que copiarlas a mano. Aplican las mismas reglas que las de aquí abajo, y el 21/12/2026
+daban lo mismo que el datamart, partida a partida y al céntimo, salvo lo cambiado ese día.
+
+## Datamart
+
 Todas van por `consultar` del conector **bbdd-ruesma-azure**. Son de solo lectura y están probadas
 (17/12/2026). Sustituye:
 

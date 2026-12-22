@@ -4,6 +4,10 @@
       --control ctrl.json --partidas partidas.json --corte 2026-11-30 --salida <detalle>.xlsx \
       [--cierre <detalle del cierre anterior>.xlsx] [--ejercicio-nuevo] \
       [--columna-mes nuevos|variacion] [--fecha-datos 17/12/2026] [--informe informe1.json]
+
+Con las líneas puestas al día con Sigrid en tiempo real (tiempo_real.py mezcla):
+
+  python paso1_origen.py --base ... --lineas lineas_al_dia.json --control control_tr.json --tiempo-real informe_tr.json ...
 """
 import argparse
 import collections
@@ -12,10 +16,12 @@ import datetime as dt
 import re
 
 import openpyxl
+from openpyxl.comments import Comment
 from openpyxl.formula.translate import Translator, TranslatorError
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter as L
 
+from aldia import guarda_al_dia
 from comun import *  # noqa: F401,F403
 
 T_NOINC = "Líneas de Sigrid que NO se incluyen (decisión de Control de Costes)"
@@ -249,8 +255,33 @@ def main():
     ap.add_argument("--inicio", help="primer día del ejercicio (por defecto, el 1 de enero del corte)")
     ap.add_argument("--columna-mes", choices=["nuevos", "variacion"], default="nuevos")
     ap.add_argument("--fecha-datos", default="")
+    ap.add_argument("--tiempo-real", metavar="informe_tr.json",
+                    help="informe de tiempo_real.py mezcla: las líneas están puestas al día con Sigrid en tiempo real")
+    ap.add_argument("--borradas", nargs="*", default=[], metavar="ORIGEN:LINEA_ID",
+                    help="solo sin tiempo real: líneas que Control de Costes confirma que ha borrado hoy en Sigrid y el datamart aún trae")
     ap.add_argument("--informe", default="informe_paso1.json")
     a = ap.parse_args()
+    tr, avisos_tr, a.leido_tr = None, [], None
+    if a.tiempo_real:
+        tr = json.load(open(a.tiempo_real, encoding="utf-8"))
+        a.fecha_datos, a.leido_tr = tr["fecha_datos"], tr["leido"]
+
+        def leido(p):
+            try:
+                d = json.load(open(p, encoding="utf-8"))
+                return d.get("leido"), d.get("columnas", [])
+            except (OSError, ValueError, AttributeError):
+                return None, []
+        if len(a.lineas) != 1 or leido(a.lineas[0])[0] != tr["leido"]:
+            para("con --tiempo-real, --lineas tiene que ser el fichero que escribió «tiempo_real.py mezcla» en esa misma pasada "
+                 "(lineas_al_dia.json), y solo ese: no las líneas del datamart.")
+        if leido(a.control)[0] != tr["leido"] or "huella" not in leido(a.control)[1]:
+            para("con --tiempo-real, --control tiene que ser el control de tiempo real de esa misma pasada (control_tr.json).")
+        horas = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(tr["leido"])).total_seconds() / 3600
+        if horas > 3:
+            avisos_tr = [f"Sigrid se leyó hace {horas:.0f} horas ({tr['sigrid_leido']}): si se ha seguido trabajando en Sigrid, repite la puesta al día."]
+        if a.borradas:
+            para("--borradas es para cuando no hay tiempo real: con las líneas al día, lo borrado en Sigrid ya no está.")
 
     corte = fecha(a.corte)
     inicio = fecha(a.inicio) if a.inicio else dt.datetime(corte.year, 1, 1)
@@ -284,6 +315,13 @@ def main():
             para(f"obra {k}: tengo {n[k]} líneas y {suma[k]:.2f} €, pero Sigrid suma {c['lineas']} y "
                  f"{c['importe_lineas']} €. Falta o sobra algún tramo de la consulta.")
     nombres = {nk(p["partida"]): p for p in leer(a.partidas)}
+    for b in a.borradas:
+        o, i = b.upper().split(":")
+        x = next((x for x in datos if x["origen"] == o and str(x["linea_id"]) == i), None)
+        if not x:
+            para(f"la línea borrada {b} no está en los datos de Sigrid.")
+        datos.remove(x)
+        avisos.append(f"{x['codigo']} ({x['desc']}, {x['importe']:.2f} €) se ha borrado en Sigrid después de la última carga: no se incluye.")
     por_obra = collections.defaultdict(list)
     for x in datos:
         por_obra[nk(x["partida"])].append(x)
@@ -576,11 +614,15 @@ def main():
 
     hoja_cambios(wb, viejo, a, corte, inicio, res, vivas, fuera, noinc, excl, dudas, ajustes, avisos, desc, creadas)
     hoja_control(wb, vivas, tot_cierre, cierre, a, corte, inicio)
-    refresca(wb)
     wb.active = 0
     for h in wb.worksheets:
         h.sheet_view.tabSelected = h is wb.worksheets[0]
-    wb.save(a.salida)
+    # la nota de la cabecera D4 dice de qué corte es la columna
+    ws.cell(4, 4).comment = Comment(
+        f"Término de POSTV2 actualizado con Sigrid a {corte:%d/%m/%Y}. {MESES[corte.month - 1].capitalize()} = suma de los documentos "
+        f"NUEVOS de cada pestaña{'' if a.columna_mes == 'nuevos' else ' más los ajustes'}."
+        + (f" Datos: {a.fecha_datos}." if tr else f" Datos de Sigrid cargados el {a.fecha_datos}." if a.fecha_datos else ""), "Control de Costes", width=320, height=120)
+    avisos += guarda_al_dia(wb, a.salida)
 
     sal = dict(archivo=a.salida, corte=f"{corte:%Y-%m-%d}", columna_mes=a.columna_mes,
                total_origen=r2(sum(v["total"] for v in res.values())), detalle_ejercicio=r2(sum(v["det"] for v in res.values())),
@@ -598,6 +640,13 @@ def main():
                                       for v in res.values() for x in v["out"] if x["estado"] == NUEVO and abs(x["importe"]) >= 3000],
                                      key=lambda x: -abs(x["importe"])),
                descuadre_S=desc, comprobacion_I48=dict(total=r2(sum(i48.values())), por_obra=i48), avisos=avisos)
+    sal["fuente"] = a.fecha_datos or "datamart de Sigrid"
+    if tr:
+        sal["cambios_desde_la_carga"] = tr["cambios_desde_la_carga"]
+        sal["avisos"] += avisos_tr
+    else:
+        sal["avisos"].append("Datos del datamart, que se carga de madrugada: lo que se haya tocado hoy en Sigrid no está. "
+                             "Con el conector de Sigrid en tiempo real se ponen al día (scripts/tiempo_real.py).")
     escribe_json(a.informe, sal)
     print(json.dumps({q: w for q, w in sal.items() if q not in ("nuevas_grandes",)}, ensure_ascii=False, indent=1))
 
@@ -635,7 +684,8 @@ def hoja_cambios(wb, viejo, a, corte, inicio, res, vivas, fuera, noinc, excl, du
         r += 1
 
     fila([f"POSTV2 · POSTVENTA 2 — Incurrido a origen a {corte:%d/%m/%Y}"], Font(bold=True, size=14))
-    fila([f"Fuente: Sigrid (datamart{', carga del ' + a.fecha_datos if a.fecha_datos else ''}). Entran los documentos con fecha hasta el "
+    fila([(f"Fuente: {a.fecha_datos}. Entran" if a.tiempo_real else f"Fuente: Sigrid (datamart{', carga del ' + a.fecha_datos if a.fecha_datos else ''}). Entran")
+          + " los documentos con fecha hasta el "
           f"{corte:%d/%m/%Y}; las facturas que vienen de un albarán toman la fecha del albarán. Incurrido = facturas y abonos + "
           "albaranes pendientes de facturar + partes de trabajo."])
     fila([f"Archivo base: {a.base.replace(chr(92), '/').split('/')[-1]}. ESTADO: NUEVO (verde), FACTURA que sustituye a un albarán (naranja), "
@@ -688,7 +738,7 @@ def hoja_control(wb, vivas, tot_cierre, cierre, a, corte, inicio):
     """Copia oculta de lo generado: el mes que viene dice qué líneas quitó Control de Costes al revisar."""
     ws = wb.create_sheet(CONTROL)
     ws.append(["REGISTRO", "OBRA", "CODIGO", "DESCRIPCION", "IMPORTE", "ESTADO", "FECHA", "ENTIDAD"])
-    ws.append(["META", "corte", f"{corte:%Y-%m-%d}", "columna_mes", None, a.columna_mes])
+    ws.append(["META", "corte", f"{corte:%Y-%m-%d}", "columna_mes", None, a.columna_mes, "tiempo_real", a.leido_tr])
     for k, v in tot_cierre.items():
         ws.append(["CIERRE", k, None, None, v])
     # documentos computados en el cierre, desde octubre: para reconocer los que se graban o facturan después

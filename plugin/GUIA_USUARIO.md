@@ -23,6 +23,10 @@ en su skill **`abc`** (el Excel del Formato ABC de una obra), en **Claude** y en
    Sistemas si no tienes acceso.
 3. La skill ejecuta un script de Python para montar el Excel, así que la
    **ejecución de código** tiene que estar permitida en tu cuenta.
+3. **Solo para la skill de Postventa (`postventa2-incurridos-mensual`), y solo en Claude:** el conector
+   **Sigrid-API-Tiempo-Real** con un perfil que tenga la herramienta `consultar_sigrid`. Con él, los incurridos salen
+   como están en Sigrid en ese momento; sin él, la skill funciona con los datos de la carga de la madrugada y lo avisa.
+   Si el conector aparece conectado pero sin herramientas, tu perfil no incluye la lectura: pídesela a IT.
 
 ## Alta en Claude
 

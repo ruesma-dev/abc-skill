@@ -5,6 +5,9 @@
 
 El archivo tiene unas 140 pestañas y casi 190 tablas dinámicas. openpyxl y LibreOffice lo estropean
 (gráficos, consultas, dinámicas), así que se edita el XML por dentro y solo se toca lo necesario.
+
+Es el único archivo que sale del parcial: lleva al final TOTAL, INDIRECTOS, TABLA RESUMEN OBRAS y TOTAL INCURRIDO OBRAS,
+y las obras sin incurrido en el mes quedan ocultas y sin datos.
 """
 import argparse
 import copy
@@ -19,6 +22,7 @@ from lxml import etree
 
 from comun import NUEVO, AJUSTE, MESES, escribe_json, nk, para, pestanas, r2, valor  # noqa: F401
 import json
+from resumenes import es_de_obra, pon_totales, quita_totales, vacia_oculta
 
 S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 RID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
@@ -63,7 +67,9 @@ class Libro:
             para("el archivo de Postventa no es un .xlsx válido.")
         if "xl/calcChain.xml" in self.b:          # Excel la rehace sola al abrir
             self.borra("xl/calcChain.xml")
-        self.ss = ["".join(t.text or "" for t in si.iter(T("t"))) for si in self.xml("xl/sharedStrings.xml", False)]
+        self.ss = []                              # un libro de openpyxl lleva los textos dentro de las celdas
+        if "xl/sharedStrings.xml" in self.b:
+            self.ss = ["".join(t.text or "" for t in si.iter(T("t"))) for si in self.xml("xl/sharedStrings.xml", False)]
         self.hojas()
 
     def xml(self, p, escribe=True):
@@ -245,7 +251,7 @@ def k_por_tramo(cd):
     return 1.45 if cd <= 2000 else 1.35 if cd <= 10000 else 1.25
 
 
-def rellena(libro, nombre, ruta, lineas, mes_txt, rep):
+def rellena(libro, nombre, ruta, lineas, mes_txt, rep, partida=None):
     """Cambia las líneas del mes anterior por las del parcial y deja sanas las fórmulas L, N, O y P."""
     h = Hoja(libro, ruta)
     if h.l.texto(h.celda("B6", False)) != "Fecha" or (h.l.texto(h.celda("K6", False)) or "").upper() != "REPERCUSION":
@@ -276,6 +282,20 @@ def rellena(libro, nombre, ruta, lineas, mes_txt, rep):
                                                   "P": "TOTAL"}[col], filas=len(rs), desde=min(rs), hasta=max(rs)))
     fin = max(fin, PRIMERA + n + 50)
     est = {c: h.estilo(f"{c}{PRIMERA}") for c in COLS + "KLMNOP"}
+
+    # restos sueltos por debajo de las líneas: SUM(M8:M10000) los sumaría al mes nuevo
+    quita = 0.0
+    for r, fila in h.f.items():
+        if r > max(ult, PRIMERA + n - 1):
+            for c in fila:
+                if ref(c.get("r"))[0] in tuple(COLS + "KM") and c.find(T("f")) is None and len(c):
+                    if ref(c.get("r"))[0] == "M" and c.get("t") is None and c.findtext(T("v")):
+                        quita += float(c.findtext(T("v")))
+                    for e in list(c):
+                        c.remove(e)
+                    c.attrib.pop("t", None)
+    if abs(quita) >= 0.005:
+        rep.setdefault("restos_borrados_en_CI", []).append(dict(pestana=nombre, importe=r2(quita)))
 
     tot = dict(H=0.0, L=0.0, M=0.0, O=0.0, P=0.0)
     for i in range(fin - PRIMERA + 1):
@@ -318,7 +338,7 @@ def rellena(libro, nombre, ruta, lineas, mes_txt, rep):
         for e in list(af):
             af.remove(e)
     cab = (h.l.texto(h.celda("A5", False)) or "").split("\n")
-    h.pon("A5", f"Parcial {mes_txt} (documentos nuevos)\n" + (cab[1] if len(cab) > 1 else "Capítulos-Partidas "))
+    h.pon("A5", f"Parcial {mes_txt} (documentos nuevos)\n" + (f"Capítulos-Partidas {partida}" if partida else cab[1] if len(cab) > 1 else "Capítulos-Partidas "))
     d = h.root.find(T("dimension"))
     if d is not None and ":" in d.get("ref"):
         c, u = ref(d.get("ref").split(":")[1])
@@ -359,20 +379,9 @@ def clona_pivote(libro, pt, ruta_hoja, celda, nombre):
     return np
 
 
-def pestana_nueva(libro, modelo, nombre, rotulo):
-    """Pestaña nueva para una obra: copia una existente con su tabla dinámica y su caché."""
-    rm = libro.ruta[modelo]
-    root = copy.deepcopy(libro.xml(rm, False))
-    root.attrib.pop(XUID, None)
-    for t in ("legacyDrawing", "legacyDrawingHF", "drawing", "extLst"):
-        for e in root.findall(T(t)):
-            root.remove(e)
-    for e in root.iter(T("pageSetup")):
-        e.attrib.pop(RID, None)
-    ruta = libro.libre("xl/worksheets/sheet%d.xml")
-    libro.pone(ruta, root, CTP + "worksheet+xml")
-    # caché propia
-    pt = pivote(libro, rm)
+def dinamica_propia(libro, modelo, nombre, ruta):
+    """Tabla dinámica con su propia caché para una pestaña, copiada de la de otra obra."""
+    pt = pivote(libro, libro.ruta[modelo])
     pc = cache_de(libro, pt)
     cdef = copy.deepcopy(libro.xml(pc, False))
     cdef.find(f".//{T('worksheetSource')}").set("sheet", nombre)
@@ -386,20 +395,34 @@ def pestana_nueva(libro, modelo, nombre, rotulo):
         nr = libro.libre("xl/pivotCache/pivotCacheRecords%d.xml")
         libro.pone(nr, copy.deepcopy(libro.xml(rec[0][1], False)), CTP + "pivotCacheRecords+xml")
         cdef.set(RID, libro.nueva_rel(npc, "pivotCacheRecords", nr))
-    wr = "xl/workbook.xml"
     cid = str(max(int(v) for v in libro.cache.values()) + 1)
     etree.SubElement(libro.wb.find(T("pivotCaches")), T("pivotCache"),
-                     {"cacheId": cid, RID: libro.nueva_rel(wr, "pivotCacheDefinition", npc)})
+                     {"cacheId": cid, RID: libro.nueva_rel("xl/workbook.xml", "pivotCacheDefinition", npc)})
     libro.cache[npc] = cid
     npt = clona_pivote(libro, pt, ruta, libro.xml(pt, False).find(T("location")).get("ref").split(":")[0], "TablaDinámica2")
     libro.xml(npt).set("cacheId", cid)
     for e, _ in libro.rel(npt, "pivotCacheDefinition"):
         e.set("Target", posixpath.relpath(npc, "xl/pivotTables"))
+
+
+def pestana_nueva(libro, modelo, nombre, rotulo):
+    """Pestaña nueva para una obra: copia una existente con su tabla dinámica y su caché."""
+    rm = libro.ruta[modelo]
+    root = copy.deepcopy(libro.xml(rm, False))
+    root.attrib.pop(XUID, None)
+    for t in ("legacyDrawing", "legacyDrawingHF", "drawing", "extLst"):
+        for e in root.findall(T(t)):
+            root.remove(e)
+    for e in root.iter(T("pageSetup")):
+        e.attrib.pop(RID, None)
+    ruta = libro.libre("xl/worksheets/sheet%d.xml")
+    libro.pone(ruta, root, CTP + "worksheet+xml")
+    dinamica_propia(libro, modelo, nombre, ruta)
     # en el libro, en su orden
     hojas = libro.wb.find(T("sheets"))
     pos = next((i for i, s in enumerate(hojas) if i > 3 and ES_PV.fullmatch(s.get("name")) and s.get("name") > nombre), len(hojas))
     s = etree.Element(T("sheet"), {"name": nombre, "sheetId": str(max(int(e.get("sheetId")) for e in hojas) + 1),
-                                   RID: libro.nueva_rel(wr, "worksheet", ruta)})
+                                   RID: libro.nueva_rel("xl/workbook.xml", "worksheet", ruta)})
     hojas.insert(pos, s)
     for d in libro.wb.iter(T("definedName")):
         if d.get("localSheetId") and int(d.get("localSheetId")) >= pos:
@@ -585,6 +608,7 @@ def main():
         if f"Parcial {mes_txt}" not in str(p.ws.cell(5, 1).value):
             para(f"{p.ws.title} del parcial no es de {mes_txt}: pone «{str(p.ws.cell(5, 1).value).splitlines()[0]}».")
     libro = Libro(a.archivo)
+    rep["totales_sustituidos"] = quita_totales(libro)
     for x in ("IMPRIMIR", "RESUMEN"):
         if x not in libro.ruta:
             para(f"el archivo de Postventa no tiene la pestaña {x}.")
@@ -614,6 +638,8 @@ def main():
     rotulos = {}
     modelo = next((n for n in ("0542PV", "0695PV") if n in libro.ruta), None) or next(
         n for n, i in info.items() if pivote(libro, libro.ruta[n]))
+    if not pivote(libro, libro.ruta[modelo]):
+        modelo = next(n for n, i in info.items() if pivote(libro, libro.ruta[n]))
     for k in sorted(set(par) - set(destino)):
         p = par[k]
         n = p.ws.title
@@ -625,11 +651,14 @@ def main():
         n = destino[k]
         if n in info and not info[n]["vis"]:
             rep["pestanas_reabiertas"].append(n)
-        h = rellena(libro, n, libro.ruta[n], p.lineas, mes_txt, rep)
+        h = rellena(libro, n, libro.ruta[n], p.lineas, mes_txt, rep, p.partida if n in rep["pestanas_nuevas"] else None)
         rotulos[n] = (libro.texto(h.celda("A7", False)) or p.rotulo).strip()
         pt = pivote(libro, libro.ruta[n])
-        if not pt:
-            para(f"{n} no tiene tabla dinámica propia en el archivo de Postventa.")
+        if not pt:                                  # se la quitaron al salir de IMPRIMIR: se le da una
+            dinamica_propia(libro, modelo, n, libro.ruta[n])
+            pt = pivote(libro, libro.ruta[n])
+            libro.hojas()
+            rep.setdefault("dinamicas_repuestas", []).append(n)
         pc = cache_de(libro, pt)
         if origen(libro, pc) != n:
             para(f"la tabla dinámica de {n} no lee de su propia pestaña, sino de {origen(libro, pc)}.")
@@ -664,6 +693,18 @@ def main():
         elif n in fijas:
             e.attrib.pop("state", None)
     rep["pestanas_ocultadas"] = ocultas
+    # obras sin incurrido en el mes: ocultas y sin datos (criterio de Control de Costes, 21/12/2026)
+    rep["ocultas_vaciadas"] = 0
+    for n, e, ruta in list(libro.sh):
+        if n in activas or not es_de_obra(n) or e.get("state", "visible") == "visible":
+            continue
+        q = Hoja(libro, ruta)
+        if libro.texto(q.celda("B6", False)) != "Fecha" or (libro.texto(q.celda("K6", False)) or "").upper() != "REPERCUSION":
+            rep["avisos"].append(f"{n} está oculta y no tiene la cabecera de siempre: no la he vaciado.")
+            continue
+        vacia_oculta(libro, n, ruta, rellena, origen, cache_de, ref, ncol, mes_txt)
+        rep["ocultas_vaciadas"] += 1
+    rep["totales"] = pon_totales(libro, a.parcial, Libro)
     act = [n for n, _, _ in libro.sh].index("IMPRIMIR")
     libro.wb.find(f".//{T('workbookView')}").set("activeTab", str(act))
     libro.wb.find(f".//{T('workbookView')}").attrib.pop("firstSheet", None)

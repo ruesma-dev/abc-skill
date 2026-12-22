@@ -2,7 +2,7 @@
 
 No usa el código de los pasos 1-3: vuelve a leer los archivos y los datos de Sigrid por su cuenta.
 
-  python revisa.py --corte 2026-11-30 --lineas l1.json l2.json ... --detalle <detalle>.xlsx [--revisado] \
+  python revisa.py --corte 2026-11-30 --lineas lineas_al_dia.json --control-tr control_tr.json --detalle <detalle>.xlsx [--revisado] \
       [--parcial <parcial>.xlsx] [--postventa <archivo de Ana Belén>.xlsx] [--informe revision.json]
 
 Termina con código 1 si hay algún FALLO. Los AVISOS no impiden entregar, pero hay que mirarlos y contarlos.
@@ -222,11 +222,136 @@ def revisa_parcial(path, H):
     return P
 
 
+class Paquete:
+    """El .xlsx por dentro: relaciones, hojas y celdas tal como están guardadas."""
+
+    def __init__(self, path):
+        self.z = zipfile.ZipFile(path)
+        self.n = set(self.z.namelist())
+        self.ss = []
+        if "xl/sharedStrings.xml" in self.n:
+            self.ss = ["".join(t.text or "" for t in q.iter(S + "t")) for q in self.xml("xl/sharedStrings.xml")]
+        r = self.rel("xl/workbook.xml")
+        self.hojas = [(q.get("name"), q.get("state", "visible"), r[q.get(RI)][1]) for q in self.xml("xl/workbook.xml").iter(S + "sheet")]
+
+    def xml(self, p):
+        return etree.fromstring(self.z.read(p))
+
+    def rel(self, p):
+        q = posixpath.join(posixpath.dirname(p), "_rels", posixpath.basename(p) + ".rels")
+        out = {}
+        for e in self.xml(q) if q in self.n else []:
+            if e.get("TargetMode") != "External":
+                t = e.get("Target")
+                out[e.get("Id")] = (e.get("Type").rsplit("/", 1)[1],
+                                    t[1:] if t.startswith("/") else posixpath.normpath(posixpath.join(posixpath.dirname(p), t)))
+        return out
+
+    def celdas(self, p):
+        """{A1: (tiene fórmula, valor guardado)}"""
+        out = {}
+        for c in self.xml(p).iter(S + "c"):
+            v = c.findtext(S + "v")
+            if c.get("t") == "s":
+                v = self.ss[int(v)]
+            elif c.get("t") == "inlineStr":
+                v = "".join(t.text or "" for t in c.iter(S + "t"))
+            elif v and c.get("t") in (None, "n"):
+                v = float(v)
+            f = c.find(S + "f") is not None
+            if f or v not in (None, ""):
+                out[c.get("r")] = (f, v)
+        return out
+
+
+def revisa_caches(q, que):
+    """Cada caché con sus propios registros, tantos como dice y con tantos campos como tiene."""
+    mal, usados = [], collections.Counter()
+    for p in sorted(x for x in q.n if re.fullmatch(r"xl/pivotCache/pivotCacheDefinition\d+\.xml", x)):
+        d, r = q.xml(p), q.rel(p)
+        if not d.get(RI):
+            continue
+        reg = r.get(d.get(RI), (None, None))[1]
+        if reg not in q.n:
+            mal.append(f"{p}: sin registros")
+            continue
+        usados[reg] += 1
+        x = q.xml(reg)
+        campos = len(d.find(S + "cacheFields"))
+        if len(x) != int(d.get("recordCount") or len(x)) or (len(x) and len(x[0]) != campos):
+            mal.append(f"{posixpath.basename(p)}: declara {d.get('recordCount')} registros de {campos} campos y tiene {len(x)} de {len(x[0]) if len(x) else 0}")
+    mal += [f"{k} lo usan {n} cachés" for k, n in usados.items() if n > 1]
+    ok(not mal, f"{que}: cada tabla dinámica tiene sus propios datos guardados", mal[:4])
+
+
+def revisa_totales(q, que, lineas):
+    """TOTAL, las dos dinámicas y el cuadro, tal como se ven sin habilitar la edición. lineas: [(obra, tipo, importe)]"""
+    h = {n.strip(): (e, p) for n, e, p in q.hojas}
+    falta = [n for n in ("TOTAL", "INDIRECTOS", "TABLA RESUMEN OBRAS", "TOTAL INCURRIDO OBRAS") if h.get(n, ("no",))[0] != "visible"]
+    if not ok(not falta, f"{que}: lleva a la vista las cuatro pestañas de totales", falta):
+        return
+    vacias = [f"{n}!{a}" for n, (e, p) in h.items() if n in ("INDIRECTOS", "TABLA RESUMEN OBRAS", "TOTAL INCURRIDO OBRAS")
+              for a, (f, v) in q.celdas(p).items() if f and v in (None, "")]
+    ok(not vacias, f"{que}: los totales llevan su resultado guardado", vacias[:5])
+    t = q.celdas(h["TOTAL"][1])
+    suma = sum(v for a, (f, v) in t.items() if re.fullmatch(r"G\d+", a) and isinstance(v, float))
+    ok(abs(suma - sum(x[2] for x in lineas)) < 0.01, f"{que}: TOTAL suma las líneas de las obras", f"{suma:.2f}")
+    por, ind = collections.defaultdict(float), collections.defaultdict(float)
+    for o, tp, i in lineas:
+        por[clave(o)] += i
+        if tp.startswith("IND_"):
+            ind[clave(o)] += i
+    for n, espera, en_fila in (("TABLA RESUMEN OBRAS", por, True), ("INDIRECTOS", ind, False)):
+        p = h[n][1]
+        pt = next((d for tt, d in q.rel(p).values() if tt == "pivotTable"), None)
+        if not ok(pt is not None, f"{que}: {n} tiene su tabla dinámica"):
+            continue
+        a, b = q.xml(pt).find(S + "location").get("ref").split(":")
+        (c1, f1), (c2, f2) = (re.fullmatch(r"([A-Z]+)(\d+)", x).groups() for x in (a, b))
+        g, f1, f2 = q.celdas(p), int(f1), int(f2)
+        tiene = {}
+        for z, (_, v) in g.items():
+            c, f = re.fullmatch(r"([A-Z]+)(\d+)", z).groups()
+            f = int(f)
+            if en_fila and c == c2 and f1 + 1 < f < f2:
+                tiene[clave(re.sub(r"\.0$", "", str(g[f"{c1}{f}"][1])))] = v
+            if not en_fila and f == f2 and letra(c1) < letra(c) < letra(c2):
+                tiene[clave(re.sub(r"\.0$", "", str(g[f"{c}{f1 + 1}"][1])))] = v
+        dif = {k: (round(tiene.get(k) or 0, 2), round(espera.get(k, 0), 2)) for k in set(tiene) | set(espera)
+               if abs((tiene.get(k) or 0) - espera.get(k, 0)) >= 0.01 or k not in tiene}
+        ok(not dif, f"{que}: {n} coincide con las líneas, obra a obra", dict(list(dif.items())[:5]))
+
+
 def letra(c):
     n = 0
     for x in c:
         n = n * 26 + ord(x) - 64
     return n
+
+
+def revisa_ocultas(q, P):
+    """Obras sin incurrido: ocultas y sin datos. Obras del mes: nada suelto por debajo de sus líneas."""
+    obras = {clave(k) for k in P}
+    for n, e, p in q.hojas:
+        if not re.match(r"\d{4}", n):
+            continue
+        g = q.celdas(p)
+        num_ = {a: v for a, (f, v) in g.items() if isinstance(v, float) and abs(v) >= 0.005}
+        fila = lambda a: int(re.sub(r"\D", "", a))  # noqa: E731
+        col = lambda a: re.sub(r"\d", "", a)  # noqa: E731
+        if e == "visible":
+            ult = max([fila(a) for a in g if col(a) == "H" and fila(a) >= 8 and not g[a][0]] or [7])
+            restos = [a for a, (f, v) in g.items() if fila(a) > ult and col(a) in "BCDEFGHIJKM" and not f and v not in (None, "")]
+            ok(not restos, f"Postventa {n}: sin restos de otros meses debajo de las líneas", restos[:5])
+            for t in "HLMOP":
+                s = sum(v for a, v in num_.items() if col(a) == t and fila(a) >= 8)
+                ok(abs(s - (g.get(f"{t}7", (0, 0))[1] or 0)) < 0.01, f"Postventa {n}: total de la columna {t}", round(s, 2))
+            m = re.search(r"Capítulos-Partidas\s*(\S+)", str(g.get("A5", ("", ""))[1]))
+            ok(bool(m) and re.sub(r"\D", "", m[1])[:4] == n[:4] or bool(m) and clave(m[1]) in obras, f"Postventa {n}: la cabecera dice su obra", g.get("A5"))
+        elif str(g.get("B6", ("", ""))[1]) == "Fecha":
+            datos_ = [a for a, (f, v) in g.items() if fila(a) >= 8 and col(a) in "BCDEFGHIJKM" and not f and v not in (None, "")]
+            imp = [a for a in num_ if (fila(a) == 7 and col(a) in "HLMOP") or (fila(a) >= 7 and col(a) in "STUV") or (fila(a) >= 8 and col(a) in "LOP")]
+            ok(not datos_ and not imp, f"Postventa {n}: oculta y sin datos", (datos_ + imp)[:5])
 
 
 def revisa_postventa(path, P):
@@ -379,6 +504,31 @@ def sospechas(H):
     return out
 
 
+def revisa_tiempo_real(path, sig):
+    """Las líneas, partida a partida, contra lo que Sigrid decía en tiempo real: número, importe y qué documentos son."""
+    d = json.load(open(path, encoding="utf-8"))
+    if "result" in d:
+        d = json.loads(d["result"])
+    if not ok(not d.get("truncado") and "huella" in d.get("columnas", []), "el control de tiempo real está completo"):
+        return d.get("leido")
+    ctr = {str(f[0]).strip(): dict(zip(d["columnas"], f)) for f in d["filas"]}
+    mio = collections.defaultdict(lambda: [0, 0.0, 0])
+    uni = {"HORA": 1, "DIA": 2, "MES": 3, "UD": 4}
+    ent = lambda f: int(str(f)[:10].replace("-", "")) if f else 0  # noqa: E731
+    for x in sig:
+        # la huella de la línea, como la calcula Sigrid en Q1-TR: depende del importe, de las fechas y de la unidad
+        i, cts = int(x["linea_id"]) % 1000003, (int(round(round(float(x["importe"]), 2) * 100)) + 100000000000) % 1000003
+        u = uni.get(x.get("unidad"), 5) if x["origen"] == "PARTE" else 0
+        h = ((i + 1) * (cts + 1) + (i + 12) * (ent(x["fecha_ef"]) % 1000003) + (i + 24) * (ent(x["fecha_doc"]) % 1000003) + (i + 38) * u * 1009) % 2147483647
+        m = mio[str(x["partida"]).strip()]
+        m[0], m[1], m[2] = m[0] + 1, m[1] + round(float(x["importe"]), 2), m[2] + h
+    mal = [k for k in sorted(set(ctr) | set(mio))
+           if (mio[k][0], round(mio[k][1], 2), mio[k][2]) != (int(ctr.get(k, {}).get("lineas", 0)), round(float(ctr.get(k, {}).get("importe_lineas", 0)), 2),
+                                                              int(ctr.get(k, {}).get("huella", 0) or 0))]
+    ok(not mal, f"las líneas son las que Sigrid tenía en tiempo real ({d.get('leido', 'sin hora')}), partida a partida", mal[:8])
+    return d.get("leido")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--corte", required=True)
@@ -388,17 +538,52 @@ def main():
     ap.add_argument("--inicio", help="primer día del ejercicio; por defecto, el 1 de enero del año del corte")
     ap.add_argument("--parcial")
     ap.add_argument("--postventa")
+    ap.add_argument("--borradas", nargs="*", default=[], help="las mismas que en el paso 1")
+    ap.add_argument("--control-tr", help="control por partida de Sigrid en tiempo real (Q1-TR), si las líneas están puestas al día")
     ap.add_argument("--informe", default="revision.json")
     a = ap.parse_args()
     corte = dt.datetime.strptime(a.corte, "%Y-%m-%d")
     sig = datos(a.lineas)
+    leido = revisa_tiempo_real(a.control_tr, sig) if a.control_tr else None
+    meta = None
+    try:
+        hoja = openpyxl.load_workbook(a.detalle, read_only=True)
+        meta = next((f for f in hoja["CONTROL"].iter_rows(values_only=True) if f[0] == "META"), None) if "CONTROL" in hoja.sheetnames else None
+    except Exception:  # noqa: BLE001
+        pass
+    declara = meta[7] if meta and len(meta) > 7 and meta[6] == "tiempo_real" else None
+    if declara and not a.control_tr:
+        fallos.append(f"el detalle dice que se hizo con Sigrid en tiempo real (lectura {declara}) y falta --control-tr con su control_tr.json: "
+                      "sin él no se puede comprobar que las líneas son las de esa lectura.")
+    elif declara != leido:
+        fallos.append(f"el detalle se hizo con {'la lectura de Sigrid ' + str(declara) if declara else 'líneas del datamart'} "
+                      f"y el control que me pasas es de {leido}: no son de la misma pasada.")
+    elif not declara:
+        avisos.append("Detalle hecho con líneas del datamart, sin poner al día con Sigrid en tiempo real: lo tocado ese día en Sigrid no está.")
+    bor = {b.upper() for b in a.borradas}
+    quedan = [x for x in sig if f"{x['origen']}:{x['linea_id']}" not in bor]
+    ok(len(sig) - len(quedan) == len(bor), "las líneas borradas hoy en Sigrid estaban en la última carga", sorted(bor))
+    sig = quedan
     ids = collections.Counter((x["origen"], x["linea_id"]) for x in sig)
     ok(max(ids.values()) == 1, "ninguna línea de Sigrid repetida")
     ok(all(str(x["fecha_ef"])[:10] <= a.corte for x in sig), "ninguna línea posterior al corte")
     H, _ = revisa_detalle(a.detalle, sig, corte, a.revisado, a.inicio or f"{corte.year}-01-01")
+    tp = lambda D: [(x[3] or k, str(x[4]), x[2]) for k, v in D.items() for x in v[1]]  # noqa: E731
+    if not a.revisado:                      # el que devuelve Control de Costes lo ha guardado Excel
+        q = Paquete(a.detalle)
+        revisa_caches(q, "detalle")
+        revisa_totales(q, "detalle", tp(H))
     P = revisa_parcial(a.parcial, H) if a.parcial else None
+    if P:
+        q = Paquete(a.parcial)
+        revisa_caches(q, "parcial")
+        revisa_totales(q, "parcial", tp(P))
     if a.postventa and P:
         revisa_postventa(a.postventa, P)
+        q = Paquete(a.postventa)
+        revisa_caches(q, "Postventa")
+        revisa_totales(q, "Postventa", tp(P))
+        revisa_ocultas(q, P)
     sos = sospechas(H)
     r = dict(veredicto="NO APTO" if fallos else "APTO", comprobaciones_correctas=len(bien), fallos=fallos, avisos=avisos, para_mirar=sos,
              importe_mes=round(sum(x[2] for v in H.values() for x in v[1] if x[7] == "NUEVO"), 2))
